@@ -8,6 +8,10 @@ For bare metal setups, AMD AINIC drivers must be pre-installed on the worker nod
 
 By deploying the following custom resource, the operator will directly deploy the device plugin, node labeller, metrics exporter, and CNI plugins on all worker nodes with AMD NICs.
 
+> **Note**
+>
+> Create the NetworkConfig in the namespace where the AMD Network Operator is installed (for example `kube-amd-network`). The operator does not reconcile NetworkConfigs in other namespaces and reports this in the NetworkConfig's `Error` condition.
+
 ```yaml
 apiVersion: amd.com/v1alpha1
 kind: NetworkConfig

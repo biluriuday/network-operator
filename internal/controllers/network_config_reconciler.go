@@ -85,11 +85,12 @@ const (
 
 // ModuleReconciler reconciles a Module object
 type NetworkConfigReconciler struct {
-	once            sync.Once
-	initErr         error
-	helper          networkConfigReconcilerHelperAPI
-	podEventHandler watchers.PodEventHandlerAPI
-	isOpenShift     bool
+	once              sync.Once
+	initErr           error
+	helper            networkConfigReconcilerHelperAPI
+	podEventHandler   watchers.PodEventHandlerAPI
+	isOpenShift       bool
+	operatorNamespace string
 }
 
 func NewNetworkConfigReconciler(
@@ -106,9 +107,10 @@ func NewNetworkConfigReconciler(
 	helper := newNetworkConfigReconcilerHelper(client, kmmHandler, nlHandler, upgradeMgrHandler, metricsHandler, devicepluginHandler, secondaryNetworkHandler, workerMgr)
 	podEventHandler := watchers.NewPodEventHandler(client, workerMgr)
 	return &NetworkConfigReconciler{
-		helper:          helper,
-		podEventHandler: podEventHandler,
-		isOpenShift:     isOpenShift,
+		helper:            helper,
+		podEventHandler:   podEventHandler,
+		isOpenShift:       isOpenShift,
+		operatorNamespace: os.Getenv("OPERATOR_NAMESPACE"),
 	}
 }
 
@@ -210,6 +212,21 @@ func (r *NetworkConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, nil
 		}
 		return res, fmt.Errorf("failed to get the requested %s CR: %v", req.NamespacedName, err)
+	}
+
+	// The operator can only access Secrets in its own namespace, so it does not
+	// reconcile NetworkConfigs created elsewhere; deletes still go through the finalizer.
+	if r.operatorNamespace != "" && nwConfig.Namespace != r.operatorNamespace && nwConfig.GetDeletionTimestamp() == nil {
+		logger.Info("skipping NetworkConfig outside the operator namespace", "operatorNamespace", r.operatorNamespace)
+		r.helper.updateNodeAssignments(req.String(), nil, true)
+		msg := fmt.Sprintf("NetworkConfig must be created in the operator namespace %s; NetworkConfigs in other namespaces are not reconciled", r.operatorNamespace)
+		if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeError, nwConfig, metav1.ConditionTrue, conditions.ValidationError, msg); errSet != nil {
+			logger.Error(fmt.Errorf("failed to set error condition: %v", errSet), "")
+		}
+		if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeReady, nwConfig, metav1.ConditionFalse, conditions.ReadyStatus, ""); errSet != nil {
+			logger.Error(fmt.Errorf("failed to set ready condition: %v", errSet), "")
+		}
+		return ctrl.Result{}, nil
 	}
 
 	nodes, err := kmmmodule.GetK8SNodes(kmmmodule.MapToLabelSelector(nwConfig.Spec.Selector))
@@ -728,6 +745,11 @@ func (dcrh *networkConfigReconcilerHelper) finalizeMetricsExporter(ctx context.C
 		if err := dcrh.client.Delete(ctx, &metricsDS); err != nil {
 			return fmt.Errorf("failed to delete metrics exporter daemonset %s: %v", dsName, err)
 		}
+	}
+
+	// The operator has no access to Secrets outside its own namespace.
+	if dcrh.namespace != "" && nwConfig.Namespace != dcrh.namespace {
+		return nil
 	}
 
 	// Handle Secret deletion

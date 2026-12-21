@@ -39,11 +39,14 @@ import (
 	"github.com/ROCm/common-infra-operator/pkg/metricsexporter"
 	amdv1alpha1 "github.com/ROCm/network-operator/api/v1alpha1"
 	mock_client "github.com/ROCm/network-operator/internal/client"
+	"github.com/ROCm/network-operator/internal/conditions"
 	"github.com/ROCm/network-operator/internal/kmmmodule"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	kmmv1beta1 "github.com/rh-ecosystem-edge/kernel-module-management/api/v1beta1"
 	"go.uber.org/mock/gomock"
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,6 +54,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const (
@@ -542,3 +546,93 @@ var _ = Describe("handleNodeLabeller", func() {
 	})
 })
 ***/
+
+var _ = Describe("Reconcile NetworkConfig outside the operator namespace", func() {
+	var (
+		helper *MocknetworkConfigReconcilerHelperAPI
+		r      *NetworkConfigReconciler
+	)
+
+	BeforeEach(func() {
+		ctrl := gomock.NewController(GinkgoT())
+		helper = NewMocknetworkConfigReconcilerHelperAPI(ctrl)
+		r = &NetworkConfigReconciler{helper: helper, operatorNamespace: "kube-amd-network"}
+	})
+
+	ctx := context.Background()
+
+	It("reports an error condition and does not reconcile it", func() {
+		nwConfig := &amdv1alpha1.NetworkConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      nwConfigName,
+				Namespace: nwConfigNamespace,
+			},
+		}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: nwConfigName, Namespace: nwConfigNamespace}}
+		var errMsg string
+
+		gomock.InOrder(
+			helper.EXPECT().listNetworkConfigs(ctx).Return(&amdv1alpha1.NetworkConfigList{}, nil),
+			helper.EXPECT().buildNodeAssignments(gomock.Any()).Return(nil),
+			helper.EXPECT().getRequestedNetworkConfig(ctx, req.NamespacedName).Return(nwConfig, nil),
+			helper.EXPECT().updateNodeAssignments(req.String(), nil, true),
+			helper.EXPECT().setCondition(ctx, conditions.ConditionTypeError, nwConfig, metav1.ConditionTrue, conditions.ValidationError, gomock.Any()).
+				Do(func(_ context.Context, _ string, _ *amdv1alpha1.NetworkConfig, _ metav1.ConditionStatus, _ string, message string) {
+					errMsg = message
+				}).Return(nil),
+			helper.EXPECT().setCondition(ctx, conditions.ConditionTypeReady, nwConfig, metav1.ConditionFalse, conditions.ReadyStatus, "").Return(nil),
+		)
+
+		res, err := r.Reconcile(ctx, req)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(res).To(Equal(reconcile.Result{}))
+		Expect(errMsg).To(ContainSubstring("kube-amd-network"))
+	})
+})
+
+var _ = Describe("finalizeMetricsExporter", func() {
+	var (
+		kubeClient *mock_client.MockClient
+		dcrh       *networkConfigReconcilerHelper
+	)
+
+	BeforeEach(func() {
+		ctrl := gomock.NewController(GinkgoT())
+		kubeClient = mock_client.NewMockClient(ctrl)
+		dcrh = &networkConfigReconcilerHelper{client: kubeClient, namespace: "kube-amd-network"}
+	})
+
+	ctx := context.Background()
+	notFound := k8serrors.NewNotFound(schema.GroupResource{}, "not-found")
+
+	expectMetricsResourcesNotFound := func() {
+		kubeClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&monitoringv1.ServiceMonitor{})).Return(notFound)
+		kubeClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&v1.Service{})).Return(notFound)
+		kubeClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&appsv1.DaemonSet{})).Return(notFound)
+	}
+
+	It("does not read Secrets for a NetworkConfig outside the operator namespace", func() {
+		nwConfig := &amdv1alpha1.NetworkConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      nwConfigName,
+				Namespace: nwConfigNamespace,
+			},
+		}
+		expectMetricsResourcesNotFound()
+
+		Expect(dcrh.finalizeMetricsExporter(ctx, nwConfig)).To(Succeed())
+	})
+
+	It("cleans up the metrics exporter Secret in the operator namespace", func() {
+		nwConfig := &amdv1alpha1.NetworkConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      nwConfigName,
+				Namespace: "kube-amd-network",
+			},
+		}
+		expectMetricsResourcesNotFound()
+		kubeClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&v1.Secret{})).Return(notFound)
+
+		Expect(dcrh.finalizeMetricsExporter(ctx, nwConfig)).To(Succeed())
+	})
+})
