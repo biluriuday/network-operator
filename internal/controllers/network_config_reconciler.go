@@ -217,15 +217,14 @@ func (r *NetworkConfigReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// The operator can only access Secrets in its own namespace, so it does not
 	// reconcile NetworkConfigs created elsewhere; deletes still go through the finalizer.
+	// Anything an earlier version deployed for them keeps running until then, so their
+	// node reservations and Ready condition (which rebuilds the reservations on restart)
+	// are left as they are.
 	if r.operatorNamespace != "" && nwConfig.Namespace != r.operatorNamespace && nwConfig.GetDeletionTimestamp() == nil {
 		logger.Info("skipping NetworkConfig outside the operator namespace", "operatorNamespace", r.operatorNamespace)
-		r.helper.updateNodeAssignments(req.String(), nil, true)
-		msg := fmt.Sprintf("NetworkConfig must be created in the operator namespace %s; NetworkConfigs in other namespaces are not reconciled", r.operatorNamespace)
+		msg := fmt.Sprintf("NetworkConfig must be created in the operator namespace %s; NetworkConfigs in other namespaces are not reconciled. Delete this NetworkConfig to remove anything it already deployed and free its nodes.", r.operatorNamespace)
 		if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeError, nwConfig, metav1.ConditionTrue, conditions.ValidationError, msg); errSet != nil {
 			logger.Error(fmt.Errorf("failed to set error condition: %v", errSet), "")
-		}
-		if errSet := r.helper.setCondition(ctx, conditions.ConditionTypeReady, nwConfig, metav1.ConditionFalse, conditions.ReadyStatus, ""); errSet != nil {
-			logger.Error(fmt.Errorf("failed to set ready condition: %v", errSet), "")
 		}
 		return ctrl.Result{}, nil
 	}

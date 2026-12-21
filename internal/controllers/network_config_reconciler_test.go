@@ -561,7 +561,7 @@ var _ = Describe("Reconcile NetworkConfig outside the operator namespace", func(
 
 	ctx := context.Background()
 
-	It("reports an error condition and does not reconcile it", func() {
+	It("reports an error condition without releasing its nodes or changing Ready", func() {
 		nwConfig := &amdv1alpha1.NetworkConfig{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      nwConfigName,
@@ -575,18 +575,37 @@ var _ = Describe("Reconcile NetworkConfig outside the operator namespace", func(
 			helper.EXPECT().listNetworkConfigs(ctx).Return(&amdv1alpha1.NetworkConfigList{}, nil),
 			helper.EXPECT().buildNodeAssignments(gomock.Any()).Return(nil),
 			helper.EXPECT().getRequestedNetworkConfig(ctx, req.NamespacedName).Return(nwConfig, nil),
-			helper.EXPECT().updateNodeAssignments(req.String(), nil, true),
 			helper.EXPECT().setCondition(ctx, conditions.ConditionTypeError, nwConfig, metav1.ConditionTrue, conditions.ValidationError, gomock.Any()).
 				Do(func(_ context.Context, _ string, _ *amdv1alpha1.NetworkConfig, _ metav1.ConditionStatus, _ string, message string) {
 					errMsg = message
 				}).Return(nil),
-			helper.EXPECT().setCondition(ctx, conditions.ConditionTypeReady, nwConfig, metav1.ConditionFalse, conditions.ReadyStatus, "").Return(nil),
 		)
 
 		res, err := r.Reconcile(ctx, req)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(res).To(Equal(reconcile.Result{}))
 		Expect(errMsg).To(ContainSubstring("kube-amd-network"))
+	})
+})
+
+var _ = Describe("buildNodeAssignments", func() {
+	It("keeps nodes reserved for a Ready NetworkConfig outside the operator namespace", func() {
+		ctrl := gomock.NewController(GinkgoT())
+		dcrh := newNetworkConfigReconcilerHelper(mock_client.NewMockClient(ctrl), nil, nil, nil, nil, nil, nil, nil)
+		existing := amdv1alpha1.NetworkConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      nwConfigName,
+				Namespace: nwConfigNamespace,
+			},
+			Status: amdv1alpha1.NetworkConfigStatus{
+				Conditions:       []metav1.Condition{{Type: conditions.ConditionTypeReady, Status: metav1.ConditionTrue}},
+				NodeModuleStatus: map[string]amdv1alpha1.ModuleStatus{"unit-test-node": {}},
+			},
+		}
+
+		Expect(dcrh.buildNodeAssignments(&amdv1alpha1.NetworkConfigList{Items: []amdv1alpha1.NetworkConfig{existing}})).To(Succeed())
+		err := dcrh.validateNodeAssignments("kube-amd-network/"+nwConfigName, testNodeList)
+		Expect(err).To(MatchError(ContainSubstring(nwConfigNamespace + "/" + nwConfigName)))
 	})
 })
 

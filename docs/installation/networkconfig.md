@@ -10,7 +10,7 @@ By deploying the following custom resource, the operator will directly deploy th
 
 > **Note**
 >
-> Create the NetworkConfig in the namespace where the AMD Network Operator is installed (for example `kube-amd-network`). The operator does not reconcile NetworkConfigs in other namespaces and reports this in the NetworkConfig's `Error` condition.
+> Create the NetworkConfig in the namespace where the AMD Network Operator is installed (for example `kube-amd-network`). The operator does not reconcile NetworkConfigs in other namespaces and reports this in the NetworkConfig's `Error` condition. To move an existing NetworkConfig into the operator namespace, delete it first, so the operator removes what it deployed and frees its nodes, and then create it again in the operator namespace.
 
 ```yaml
 apiVersion: amd.com/v1alpha1
