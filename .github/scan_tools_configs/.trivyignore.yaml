@@ -10,13 +10,14 @@
 misconfigurations:
   - id: KSV-0113
     paths:
-      - config/rbac/manager_secrets_role.yaml
-      - helm-charts-k8s/templates/manager-secrets-rbac.yaml
+      - config/rbac/role.yaml
+      - helm-charts-k8s/templates/manager-rbac.yaml
     statement: >-
-      Namespaced Role that lets the operator manage Secrets in its own
-      namespace only: it validates the driver image-pull and signing secrets
-      a NetworkConfig references, and owns the metrics-exporter static-auth
-      secret. Cluster-wide Secret access was removed (ROCM-36656).
+      Namespaced manager Role, generated from a kubebuilder marker, that lets
+      the operator manage Secrets in its own namespace only: it validates the
+      driver image-pull and signing secrets a NetworkConfig references, and
+      owns the metrics-exporter static-auth secret. Cluster-wide Secret access
+      was removed (ROCM-36656).
 
   - id: KSV-0041
     paths:
